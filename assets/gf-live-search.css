@@ -5,9 +5,9 @@
  * Uses WP admin CSS variables where available (WP 5.3+).
  */
 
-/* ── No-results row ─────────────────────────────────────────────────────────── */
+/* ── Message row (loading, error, no results) ─────────────────────────────────────────────────────────── */
 
-#gf-live-search-no-results td.gf-live-search-empty {
+#gf-live-search-message td.gf-live-search-empty {
     padding: 32px 16px;
     text-align: center;
     color: #6c7176; /* WP admin muted text */
@@ -16,18 +16,23 @@
     border-bottom: none;
 }
 
-.gf-live-search-empty-icon {
-    display: block;
-    font-size: 28px;
-    margin-bottom: 8px;
-    opacity: 0.6;
+.gf-live-search-retry {
+    margin-inline-start: 12px !important;
+}
+
+/* ── Why a form matched, when the match is not in the row itself ─────────────── */
+
+.gfls-context {
+    margin-top: 2px;
+    color: #646970;
+    font-size: 12px;
 }
 
 /* ── Highlight the search box when it has a live-filter value ────────────────── */
 
-#form_list_search.gf-live-search-has-value input[name="s"],
-#form_list_search.gf-live-search-has-value input[type="search"],
-#form_list_search.gf-live-search-has-value input[type="text"] {
+.gf-live-search-has-value #form_list_search input[name="s"],
+.gf-live-search-has-value #form_list_search input[type="search"],
+.gf-live-search-has-value #form_list_search input[type="text"] {
     border-color: #2271b1; /* WP primary blue */
     box-shadow: 0 0 0 1px #2271b1;
     outline: none;
@@ -146,8 +151,8 @@
     border-radius: 2px;
 }
 
-#form_list_search.gf-live-search-has-value .tablenav-pages .pagination-links {
-    display: none;
+.gf-live-search-all-pages .tablenav-pages .pagination-links {
+    display: none !important;
 }
 
 /* ── Fix for Gravity Forms native search-field layout bug ──────────────────── */

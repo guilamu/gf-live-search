@@ -1,14 +1,16 @@
 /**
  * GF Live Search – assets/gf-live-search.js
  *
- * Intercepts keystrokes in the Gravity Forms forms-list search box and
- * instantly shows/hides table rows without a page reload.
+ * Filters the Gravity Forms forms list as you type, without a page reload.
  *
- * Compatible with GF's standard WP_List_Table output:
+ * Expects GF's standard WP_List_Table output:
  *   <form id="form_list_search"> … <input name="s" …> … </form>
- *   <table class="wp-list-table widefat …">
- *     <tbody id="the-list">
- *       <tr class="gf_form_list"> … <td class="column-title">Form Name</td> …
+ *   <form id="form_list_form"> <table class="wp-list-table"> <tbody id="the-list">
+ *
+ * The first time the search box is used, the complete list is fetched in ONE
+ * request (same screen, `gfls_all=1`, see GF_Live_Search in PHP). Rows that do
+ * not match are taken out of the DOM, not merely hidden, so a bulk action can
+ * never reach a form the user cannot see.
  */
 ( function () {
     'use strict';
@@ -17,6 +19,9 @@
     var hasOwn = Object.prototype.hasOwnProperty;
     var wpI18n = window.wp && window.wp.i18n ? window.wp.i18n : null;
     var shortcutStorageKey = 'gfLiveSearchShortcutMode';
+    var HASH_PREFIX = '#gfls=';
+    // Row content that is neither searched nor highlighted.
+    var IGNORED_CONTENT = '.row-actions, .screen-reader-text, .toggle-row, .gfls-context';
 
     function __( text, domain ) {
         if ( i18nData.strings && hasOwn.call( i18nData.strings, text ) ) {
@@ -32,7 +37,8 @@
 
     function _n( singular, plural, number, domain ) {
         if ( i18nData.plurals && hasOwn.call( i18nData.plurals, singular ) ) {
-            return number === 1 ? i18nData.plurals[ singular ][ 0 ] : i18nData.plurals[ singular ][ 1 ];
+            // Forms for 0, 1 and 2+ (French uses the singular for 0).
+            return i18nData.plurals[ singular ][ Math.min( number, 2 ) ];
         }
 
         if ( wpI18n && wpI18n._n ) {
@@ -72,7 +78,10 @@
             .toLowerCase()
             // Remove common diacritics so é === e, ü === u, etc.
             .normalize( 'NFD' )
-            .replace( /[\u0300-\u036f]/g, '' );
+            .replace( /[\u0300-\u036f]/g, '' )
+            .replace( /\u0153/g, 'oe' )
+            .replace( /\u00e6/g, 'ae' )
+            .replace( /\u2019/g, "'" );
     }
 
     /**
@@ -124,116 +133,123 @@
      * @returns {Array<string>}
      */
     function getWords( text ) {
-        return text.split( /\s+/ ).filter( function ( w ) {
-            return w.length > 0;
-        } );
+        return text.split( /\s+/ ).filter( Boolean );
     }
 
     /**
-     * Maximum permissible edit distance for a fuzzy match on a word of the
-     * given length (≈ 40 %, never below 1).
+     * Split normalised text into bare words, without surrounding punctuation.
      *
-     * @param {number} wordLength
+     * @param {string} text
+     * @returns {Array<string>}
+     */
+    function getTokens( text ) {
+        return text.split( /[^\p{L}\p{N}]+/u ).filter( Boolean );
+    }
+
+    /**
+     * Whether two words are the same but for a typo.
+     *
+     * Short words and anything containing a digit must match exactly: a single
+     * edit turns "2026" into "2025" or "ac" into "a", which is not a typo.
+     *
+     * @param {string} queryWord
+     * @param {string} word
+     * @returns {boolean}
+     */
+    function isFuzzyMatch( queryWord, word ) {
+        var threshold = Math.floor( Math.min( queryWord.length, word.length ) * 0.3 );
+
+        if ( threshold < 1 || /\d/.test( queryWord ) || Math.abs( queryWord.length - word.length ) > threshold ) {
+            return false;
+        }
+
+        return levenshteinDistance( queryWord, word ) <= threshold;
+    }
+
+    /**
+     * Score one query word against one cell. 0 means no match.
+     *
+     * @param {{type: string, text: string, tokens: Array<string>}} cell
+     * @param {string} queryWord
      * @returns {number}
      */
-    function getFuzzyThreshold( wordLength ) {
-        return Math.max( 1, Math.round( wordLength * 0.3 ) );
+    function scoreCell( cell, queryWord ) {
+        if ( cell.type === 'number' ) {
+            // "2" must not match every form whose ID or count contains a 2.
+            return cell.text === queryWord ? cell.exactScore : 0;
+        }
+
+        if ( cell.type === 'status' ) {
+            // Whole word only: "ac" would list every active form, and "active"
+            // is also part of "inactive".
+            return cell.text === queryWord ? 300 : 0;
+        }
+
+        if ( cell.type !== 'title' ) {
+            return cell.text.indexOf( queryWord ) !== -1 ? 300 : 0;
+        }
+
+        if ( cell.tokens.indexOf( queryWord ) !== -1 ) {
+            return 1000;
+        }
+
+        if ( cell.tokens.some( function ( token ) { return token.indexOf( queryWord ) === 0; } ) ) {
+            return 800;
+        }
+
+        if ( cell.text.indexOf( queryWord ) !== -1 ) {
+            return 600;
+        }
+
+        return cell.tokens.some( function ( token ) { return isFuzzyMatch( queryWord, token ); } ) ? 200 : 0;
     }
 
     /**
-     * Score a single row against a set of query words (AND logic).
+     * Score a form against every query word (AND logic).
      *
-     * @param {string}       rowText
+     * @param {Object}        entry
      * @param {Array<string>} queryWords
-     * @returns {{score: number, matchedWords: Array<string>}}
+     * @returns {{score: number, context: Object|null}|null} null when it does not match
      */
-    function scoreRow( rowText, queryWords ) {
-        var rowWords = getWords( rowText );
-        var totalScore = 0;
-        var matchedWords = [];
-        var allMatched = true;
+    function scoreEntry( entry, queryWords ) {
+        var total = 0;
+        var context = null;
+        var cells = getEntryCells( entry );
 
         for ( var q = 0; q < queryWords.length; q++ ) {
-            var queryWord = queryWords[ q ];
-            var bestScore = 0;
-            var bestMatchWord = '';
-            var matched = false;
+            var best = 0;
 
-            // 1. Exact substring anywhere in the full row text.
-            if ( rowText.indexOf( queryWord ) !== -1 ) {
-                bestScore = 1000;
-                matched = true;
+            for ( var c = 0; c < cells.length; c++ ) {
+                best = Math.max( best, scoreCell( cells[ c ], queryWords[ q ] ) );
+            }
 
-                // Identify the word that contains the substring for highlighting.
-                for ( var r = 0; r < rowWords.length; r++ ) {
-                    if ( rowWords[ r ].indexOf( queryWord ) !== -1 ) {
-                        bestMatchWord = rowWords[ r ];
+            if ( ! best && queryWords[ q ].length >= 3 ) {
+                for ( var d = 0; d < entry.details.length; d++ ) {
+                    if ( entry.details[ d ].text.indexOf( queryWords[ q ] ) !== -1 ) {
+                        best = 50;
+                        context = context || entry.details[ d ];
                         break;
                     }
                 }
-                if ( ! bestMatchWord ) {
-                    bestMatchWord = queryWord;
-                }
-            } else {
-                // 2–4. Word-level matching.
-                for ( var r = 0; r < rowWords.length; r++ ) {
-                    var rowWord = rowWords[ r ];
-                    var score = 0;
-                    var matchWord = '';
-
-                    if ( rowWord === queryWord ) {
-                        score = 500;
-                        matchWord = rowWord;
-                    } else if ( rowWord.indexOf( queryWord ) !== -1 || queryWord.indexOf( rowWord ) !== -1 ) {
-                        score = 100;
-                        matchWord = rowWord;
-                    } else {
-                        var threshold = getFuzzyThreshold( rowWord.length );
-                        var lengthDiff = Math.abs( queryWord.length - rowWord.length );
-
-                        if ( lengthDiff <= threshold ) {
-                            var dist = levenshteinDistance( queryWord, rowWord );
-                            if ( dist <= threshold ) {
-                                score = Math.max( 0, 300 - dist * 10 );
-                                matchWord = rowWord;
-                            }
-                        }
-                    }
-
-                    if ( score > bestScore ) {
-                        bestScore = score;
-                        bestMatchWord = matchWord;
-                    }
-                }
-
-                matched = bestScore > 0;
             }
 
-            if ( matched ) {
-                totalScore += bestScore;
-                if ( bestMatchWord && matchedWords.indexOf( bestMatchWord ) === -1 ) {
-                    matchedWords.push( bestMatchWord );
-                }
-            } else {
-                allMatched = false;
-                break;
+            if ( ! best ) {
+                return null;
             }
+
+            total += best;
         }
 
-        if ( ! allMatched ) {
-            return { score: 0, matchedWords: [] };
-        }
-
-        return { score: totalScore, matchedWords: matchedWords };
+        return { score: total, context: context };
     }
 
     /**
-     * Remove highlight marks from a row without touching the rest of its DOM.
+     * Remove highlight marks and the "why it matched" line from a row, without
+     * touching the rest of its DOM.
      *
      * Never replace row.innerHTML here: Gravity Forms binds jQuery hover
      * handlers on each row's "Settings" span and initialises SimpleBar inside
-     * the submenu. Recreating those nodes from an HTML string leaves the
-     * submenu dead (no listeners, orphaned SimpleBar markup).
+     * the submenu. Recreating those nodes from an HTML string kills both.
      *
      * @param {HTMLTableRowElement} row
      */
@@ -241,112 +257,45 @@
         toArray( row.querySelectorAll( 'mark.gfls-highlight' ) ).forEach( function ( mark ) {
             var parent = mark.parentNode;
 
-            if ( ! parent ) {
-                return;
-            }
-
             parent.replaceChild( document.createTextNode( mark.textContent ), mark );
             parent.normalize();
         } );
+
+        removeMatches( row, '.gfls-context' );
 
         delete row.dataset.gflsHighlightKey;
     }
 
     /**
-     * Build a stable key for the current row highlight state.
+     * Wrap the matched words of one cell in <mark> elements.
      *
-     * @param {string}        query
-     * @param {Array<string>} wordsToHighlight
-     * @returns {string}
+     * @param {{type: string, node: HTMLElement}} cell
+     * @param {Array<string>} queryWords  normalised words
      */
-    function getHighlightKey( query, wordsToHighlight ) {
-        return [ query, wordsToHighlight.map( normalize ).sort().join( '|' ) ].join( '::' );
-    }
-
-    /**
-     * Wrap matched whole words in <mark> elements inside a row.
-     *
-     * @param {HTMLTableRowElement} row
-     * @param {Array<string>}       wordsToHighlight  normalised words
-     */
-    function highlightRow( row, wordsToHighlight ) {
-        if ( ! wordsToHighlight || ! wordsToHighlight.length ) {
-            return;
-        }
-
-        restoreRow( row );
-
-        var walker = document.createTreeWalker( row, NodeFilter.SHOW_TEXT, null, false );
+    function highlightCell( cell, queryWords ) {
+        var walker = document.createTreeWalker( cell.node, NodeFilter.SHOW_TEXT, null, false );
         var textNodes = [];
         var node;
 
         while ( ( node = walker.nextNode() ) ) {
-            var parent = node.parentNode;
-            var parentTag = parent && parent.tagName;
-            if ( parentTag === 'MARK' || parentTag === 'SCRIPT' || parentTag === 'STYLE' ) {
-                continue;
+            // Row actions hold GF-managed widgets; inserting nodes breaks them.
+            if ( ! node.parentNode.closest( IGNORED_CONTENT + ', script, style' ) ) {
+                textNodes.push( node );
             }
-            // Row actions (and the GF settings submenu inside them) are
-            // excluded from the searchable text, so never highlight there —
-            // inserting nodes into GF-managed widgets can break them.
-            if ( parent && parent.closest && parent.closest( '.row-actions, .screen-reader-text, .toggle-row' ) ) {
-                continue;
-            }
-            textNodes.push( node );
         }
 
         textNodes.forEach( function ( textNode ) {
-            var text = textNode.textContent;
-            if ( ! text ) {
-                return;
-            }
-
-            var segments = text.split( /(\s+)/ );
             var hasHighlight = false;
             var fragment = document.createDocumentFragment();
 
-            segments.forEach( function ( segment ) {
-                if ( ! segment || /^\s+$/.test( segment ) ) {
-                    fragment.appendChild( document.createTextNode( segment || '' ) );
-                    return;
-                }
+            textNode.textContent.split( /(\s+)/ ).forEach( function ( segment ) {
+                var text = normalize( segment );
+                var part = { type: cell.type, text: text, tokens: getTokens( text ), exactScore: 1 };
+                var mark;
 
-                var normalizedSegment = normalize( segment );
-                var shouldHighlight = false;
-
-                for ( var i = 0; i < wordsToHighlight.length; i++ ) {
-                    var hw = normalize( wordsToHighlight[ i ] );
-                    var maxLen = Math.max( normalizedSegment.length, hw.length );
-                    var threshold = getFuzzyThreshold( maxLen );
-                    var lengthDiff = Math.abs( normalizedSegment.length - hw.length );
-                    var dist;
-
-                    // A segment counts as a partial match when it is a
-                    // substring of a matched word (or vice versa). Require the
-                    // segment to be at least 2 characters so a single stray
-                    // character isn't highlighted just because it appears
-                    // inside a longer term — e.g. the digit "0" inside "2026",
-                    // which would otherwise light up every "0" on the page.
-                    if ( normalizedSegment === hw ||
-                         ( normalizedSegment.length >= 2 &&
-                           ( normalizedSegment.indexOf( hw ) !== -1 ||
-                             hw.indexOf( normalizedSegment ) !== -1 ) ) ) {
-                        shouldHighlight = true;
-                        break;
-                    }
-
-                    if ( lengthDiff <= threshold ) {
-                        dist = levenshteinDistance( normalizedSegment, hw );
-                        if ( dist <= threshold ) {
-                            shouldHighlight = true;
-                            break;
-                        }
-                    }
-                }
-
-                if ( shouldHighlight ) {
+                if ( text.trim() && queryWords.some( function ( word ) { return scoreCell( part, word ) > 0; } ) ) {
                     hasHighlight = true;
-                    var mark = document.createElement( 'mark' );
+                    mark = document.createElement( 'mark' );
                     mark.className = 'gfls-highlight';
                     mark.textContent = segment;
                     fragment.appendChild( mark );
@@ -359,6 +308,42 @@
                 textNode.parentNode.replaceChild( fragment, textNode );
             }
         } );
+    }
+
+    /**
+     * Highlight a matching row and, when the match is inside the form rather
+     * than in the row, say where it is.
+     *
+     * @param {Object}        entry
+     * @param {Array<string>} queryWords
+     * @param {Object|null}   context
+     */
+    function decorateRow( entry, queryWords, context ) {
+        var key = queryWords.join( ' ' ) + '::' + ( context ? context.label : '' );
+        var line, title;
+
+        if ( entry.row.dataset.gflsHighlightKey === key ) {
+            return;
+        }
+
+        restoreRow( entry.row );
+
+        getEntryCells( entry ).forEach( function ( cell ) {
+            highlightCell( cell, queryWords );
+        } );
+
+        title = entry.link && entry.link.closest( 'td' );
+
+        if ( context && title ) {
+            line = document.createElement( 'div' );
+            line.className = 'gfls-context';
+            line.textContent = ( context.kind === 'field'
+                ? __( 'Field:', 'gf-live-search' )
+                : __( 'Notification to:', 'gf-live-search' ) ) + ' ' + context.label;
+            title.insertBefore( line, title.querySelector( '.row-actions' ) );
+        }
+
+        entry.row.dataset.gflsHighlightKey = key;
     }
 
     /**
@@ -394,19 +379,7 @@
     }
 
     /**
-     * Get the table rows that represent forms.
-     *
-     * @param {HTMLElement} container
-     * @returns {Array<HTMLTableRowElement>}
-     */
-    function getFormRows( container ) {
-        return toArray( container && container.children ).filter( function ( row ) {
-            return row && row.tagName === 'TR' && row.id !== 'gf-live-search-no-results';
-        } );
-    }
-
-    /**
-     * Remove text that should not influence live-search matching.
+     * Remove every descendant matching a selector.
      *
      * @param {HTMLElement} root
      * @param {string} selector
@@ -418,155 +391,240 @@
     }
 
     /**
-     * Build the searchable text for a single row.
+     * Read the form ID of a list row. Rows without one (GF's own "no forms"
+     * message) are not forms.
      *
      * @param {HTMLTableRowElement} row
      * @returns {string}
      */
-    function getRowSearchText( row ) {
-        var clone = row.cloneNode( true );
+    function getRowFormId( row ) {
+        var checkbox = row.querySelector( '.gform_list_checkbox' );
+        var link = row.querySelector( 'a[href*="page=gf_edit_forms&id="]' );
+        var match = link && /[?&]id=(\d+)/.exec( link.getAttribute( 'href' ) );
 
-        removeMatches( clone, '.row-actions, .screen-reader-text, .toggle-row' );
-
-        return normalize( clone.textContent || '' );
+        return checkbox ? checkbox.value : ( match ? match[ 1 ] : '' );
     }
 
     /**
-     * Cache searchable metadata on a row.
+     * Read the text of a cell as the user sees it.
      *
-     * @param {HTMLTableRowElement} row
-     * @returns {HTMLTableRowElement}
+     * @param {HTMLElement} node
+     * @returns {string}
      */
-    function primeRow( row ) {
-        row.dataset.gflsSearchText = getRowSearchText( row );
+    function getCellText( node ) {
+        var clone = node.cloneNode( true );
 
-        return row;
+        removeMatches( clone, IGNORED_CONTENT );
+
+        return normalize( clone.textContent || '' ).trim();
     }
 
     /**
-     * Recreate GF's "Settings" submenu hover behaviour on a row.
-     *
-     * Rows fetched from other paginated pages were parsed with DOMParser, so
-     * Gravity Forms' own jQuery hover bindings never ran on them. GF's
-     * handlers simply toggle the submenu's display, so mirror that here.
+     * Describe one form of the list.
      *
      * @param {HTMLTableRowElement} row
+     * @returns {Object}
      */
-    function bindSubmenuHover( row ) {
-        toArray( row.querySelectorAll( '.gf_form_action_has_submenu' ) ).forEach( function ( span ) {
-            var submenu = span.querySelector( '.gform-form-toolbar__submenu' );
+    function createEntry( row ) {
+        var entry = {
+            id: getRowFormId( row ),
+            row: row,
+            link: row.querySelector( '.column-title a' ),
+            statusCell: null,
+            cells: [],
+            details: [],
+        };
 
-            if ( ! submenu ) {
+        toArray( row.cells ).forEach( function ( node ) {
+            var text;
+
+            if ( node.classList.contains( 'check-column' ) || node.classList.contains( 'hidden' ) ) {
                 return;
             }
 
-            span.addEventListener( 'mouseenter', function () {
-                submenu.style.display = 'block';
-            } );
+            if ( node.classList.contains( 'column-is_active' ) ) {
+                entry.statusCell = node;
+                return;
+            }
 
-            span.addEventListener( 'mouseleave', function () {
-                submenu.style.display = 'none';
+            text = getCellText( node );
+
+            entry.cells.push( {
+                node: node,
+                type: node.classList.contains( 'column-title' ) ? 'title' : ( /^[\d\s.,]+%?$/.test( text ) ? 'number' : 'text' ),
+                text: text,
+                tokens: getTokens( text ),
+                exactScore: node.classList.contains( 'column-id' ) ? 1200 : 100,
             } );
+        } );
+
+        return entry;
+    }
+
+    /**
+     * Get the searchable cells of a form. The status is read live because GF
+     * changes it in place when the user toggles a form.
+     *
+     * @param {Object} entry
+     * @returns {Array<Object>}
+     */
+    function getEntryCells( entry ) {
+        if ( ! entry.statusCell ) {
+            return entry.cells;
+        }
+
+        return entry.cells.concat( {
+            node: entry.statusCell,
+            type: 'status',
+            text: normalize( entry.statusCell.textContent || '' ).trim(),
         } );
     }
 
     /**
-     * Re-create the SimpleBar scroll instances inside the "Settings" submenus.
+     * Turn the field labels and notification recipients sent by PHP into
+     * searchable details.
      *
-     * Gravity Forms initialises SimpleBar on each submenu's `[data-simplebar]`
-     * element and keeps a global MutationObserver that DESTROYS an instance the
-     * moment its element is detached from the DOM. Re-ordering rows with
-     * `insertBefore` (which detaches then re-attaches the row) therefore leaves
-     * the submenu with a dead SimpleBar: its scroll viewport stays frozen at the
-     * last measured height — only the first couple of items are visible. Rows
-     * imported from other paginated pages never had SimpleBar initialised at all.
-     *
-     * Re-instantiating SimpleBar on an already-mounted element is idempotent (it
-     * reuses the existing markup), so we simply recreate any instance the
-     * observer has dropped. Must run AFTER the observer's microtask, i.e. from a
-     * `requestAnimationFrame`/timeout callback — never synchronously after a move.
-     *
-     * @param {HTMLElement} container  the tbody holding the rows
+     * @param {{f: Array<string>, n: Array<string>}|undefined} data
+     * @returns {Array<{kind: string, label: string, text: string}>}
      */
-    function reinitSubmenuScrollbars( container ) {
+    function createDetails( data ) {
+        var toDetail = function ( kind ) {
+            return function ( label ) {
+                return { kind: kind, label: label, text: normalize( label ) };
+            };
+        };
+
+        return data ? data.f.map( toDetail( 'field' ) ).concat( data.n.map( toDetail( 'notification' ) ) ) : [];
+    }
+
+    /**
+     * Give a fetched row GF's "Settings" submenu behaviour.
+     *
+     * GF binds it once, on the rows present at page load. Same logic as
+     * GFFormList::output_form_list_script_block() in GF 3.3.
+     *
+     * @param {HTMLTableRowElement} row
+     */
+    function bindSubmenuHover( row ) {
+        var $ = window.jQuery;
+
+        if ( ! $ ) {
+            return;
+        }
+
+        $( row ).find( '.gf_form_action_has_submenu' ).on( 'mouseenter', function () {
+            var offset = $( this ).offset();
+            var submenu = $( this ).find( '.gform-form-toolbar__submenu' );
+            var available = $( document ).height() - offset.top;
+
+            if ( available < submenu.height() ) {
+                submenu.height( available - 50 );
+            }
+
+            submenu.show().offset( { left: offset.left } );
+        } ).on( 'mouseleave', function () {
+            $( this ).find( '.gform-form-toolbar__submenu' ).css( 'height', '' ).hide();
+        } );
+    }
+
+    /**
+     * Re-create the SimpleBar instance of a "Settings" submenu if GF dropped it.
+     *
+     * GF destroys an instance as soon as its element leaves the DOM, which
+     * happens whenever a row is filtered out or moved, and never creates one on
+     * fetched rows. Without it, only the first items of the submenu are visible.
+     *
+     * @param {HTMLElement} item  the .gf_form_action_has_submenu element
+     */
+    function repairSubmenu( item ) {
         var SimpleBar = window.SimpleBar;
 
         if ( ! SimpleBar || ! SimpleBar.instances || typeof SimpleBar.instances.get !== 'function' ) {
             return;
         }
 
-        getFormRows( container ).forEach( function ( row ) {
-            if ( row.hidden ) {
+        toArray( item.querySelectorAll( '.gform-form-toolbar__submenu [data-simplebar]' ) ).forEach( function ( element ) {
+            if ( SimpleBar.instances.get( element ) ) {
                 return;
             }
 
-            toArray( row.querySelectorAll( '.gform-form-toolbar__submenu [data-simplebar]' ) ).forEach( function ( element ) {
-                if ( SimpleBar.instances.get( element ) ) {
-                    return;
-                }
-
-                try {
-                    new SimpleBar( element );
-                } catch ( error ) {
-                    // A failed re-init must never break live filtering.
-                }
-            } );
+            try {
+                new SimpleBar( element );
+            } catch ( error ) {
+                // A failed repair must never break live filtering.
+            }
         } );
     }
 
     /**
-     * Read the current paged view from the list table controls.
+     * Build the URL that returns the complete list for the current view.
      *
-     * @returns {number}
-     */
-    function getCurrentPageNumber() {
-        var pageInput = document.querySelector( '.tablenav-pages .current-page' );
-        var page = pageInput ? parseInt( pageInput.value, 10 ) : NaN;
-
-        if ( ! isNaN( page ) && page > 0 ) {
-            return page;
-        }
-
-        try {
-            page = parseInt( new URL( window.location.href ).searchParams.get( 'paged' ) || '1', 10 );
-        } catch ( error ) {
-            page = 1;
-        }
-
-        return ! isNaN( page ) && page > 0 ? page : 1;
-    }
-
-    /**
-     * Read the total number of paginated pages from the current screen.
+     * Only view parameters are copied. The current URL may also hold a
+     * one-time action and its nonce (`action=duplicate`), which GF would run
+     * again.
      *
-     * @returns {number}
+     * @returns {string}
      */
-    function getTotalPages() {
-        var total = 1;
+    function getFullListUrl() {
+        var current = new URL( window.location.href );
+        var url = new URL( current.pathname, current.origin );
 
-        toArray( document.querySelectorAll( '.tablenav-pages .total-pages' ) ).forEach( function ( element ) {
-            var value = parseInt( ( element.textContent || '' ).trim(), 10 );
-
-            if ( ! isNaN( value ) && value > total ) {
-                total = value;
+        [ 'page', 'filter', 'orderby', 'order', 'id' ].forEach( function ( key ) {
+            if ( current.searchParams.has( key ) ) {
+                url.searchParams.set( key, current.searchParams.get( key ) );
             }
         } );
 
-        return total;
+        url.searchParams.set( 'gfls_all', '1' );
+
+        return url.toString();
     }
 
     /**
-     * Build the URL for another paginated view of the same forms list.
+     * Read the search kept in the address (`#gfls=…`).
      *
-     * @param {number} pageNumber
+     * The hash never reaches the server, so GF does not copy it into its own
+     * sorting and pagination links.
+     *
      * @returns {string}
      */
-    function getPageUrl( pageNumber ) {
+    function getSavedQuery() {
+        if ( window.location.hash.indexOf( HASH_PREFIX ) !== 0 ) {
+            return '';
+        }
+
+        try {
+            return decodeURIComponent( window.location.hash.slice( HASH_PREFIX.length ) );
+        } catch ( error ) {
+            return '';
+        }
+    }
+
+    /**
+     * Keep the search in the address, so that going back to the list, or
+     * reloading it, finds it again.
+     *
+     * @param {string} query
+     */
+    function saveQuery( query ) {
         var url = new URL( window.location.href );
 
-        url.searchParams.set( 'paged', String( pageNumber ) );
+        if ( query ) {
+            url.hash = HASH_PREFIX + encodeURIComponent( query );
+        } else if ( url.hash.indexOf( HASH_PREFIX ) === 0 ) {
+            url.hash = '';
+        }
 
-        return url.toString();
+        // The live search replaces GF's server-side one.
+        url.searchParams.delete( 's' );
+
+        if ( url.toString() !== window.location.href ) {
+            try {
+                window.history.replaceState( window.history.state, '', url.toString() );
+            } catch ( error ) {
+                // Safari limits these calls. Filtering must go on regardless.
+            }
+        }
     }
 
     function getShortcutMode() {
@@ -644,88 +702,49 @@
         }
 
         var table = tbody.closest( 'table' );
-        var currentPage = getCurrentPageNumber();
-        var totalPages = getTotalPages();
-        var currentRows = getFormRows( tbody ).map( primeRow );
-        var remoteRows = [];
-        var preloadPromise = null;
+        var listContainer = form.closest( '.form-list' ) || document.body;
+        // GF already filtered this page (?s=foo): it is not a page of the full list.
+        // Read from the URL: browsers may restore an old value in the input.
+        var isServerSearch = ( new URL( window.location.href ).searchParams.get( 's' ) || '' ).trim() !== '';
+        var pageEntries = toArray( tbody.rows ).filter( getRowFormId ).map( createEntry );
+        var allEntries = pageEntries;
+        var visibleEntries = pageEntries;
+        var loadState = 'idle'; // idle | loading | done | error
         var shortcutMode = getShortcutMode();
         var shortcutBadge = null;
         var shortcutPopover = null;
         var browserOption = null;
         var searchOption = null;
-        var submenuReinitScheduled = false;
 
-        // Re-order the rows detaches their GF "Settings" submenus, which makes
-        // Gravity Forms destroy the SimpleBar scroll instances inside them. Repair
-        // them on the next frame, once GF's own MutationObserver microtask has run.
-        function scheduleSubmenuReinit() {
-            if ( submenuReinitScheduled ) {
-                return;
-            }
+        // ── Message row: loading, error, no results ───────────────────────────
 
-            submenuReinitScheduled = true;
+        var messageRow = document.createElement( 'tr' );
+        var messageCell = document.createElement( 'td' );
+        var messageText = document.createElement( 'span' );
+        var retryButton = document.createElement( 'button' );
 
-            var run = function () {
-                submenuReinitScheduled = false;
-                reinitSubmenuScrollbars( tbody );
-            };
-
-            if ( window.requestAnimationFrame ) {
-                window.requestAnimationFrame( run );
-            } else {
-                setTimeout( run, 0 );
-            }
-        }
-
-        // ── No-results placeholder ────────────────────────────────────────────
-
-        var noResults = document.createElement( 'tr' );
-        noResults.id = 'gf-live-search-no-results';
-
-        var noResultsCell = document.createElement( 'td' );
-        var noResultsIcon = document.createElement( 'span' );
-        var noResultsText = document.createElement( 'span' );
-
-        noResultsCell.colSpan = table ? getColumnCount( table ) : 1;
-        noResultsCell.className = 'gf-live-search-empty';
-
-        noResultsIcon.className = 'gf-live-search-empty-icon';
-        noResultsIcon.setAttribute( 'aria-hidden', 'true' );
-        noResultsIcon.textContent = '\ud83d\udd0d';
-
-        noResultsText.textContent = __( 'No forms match your search.', 'gf-live-search' );
-
-        noResultsCell.appendChild( noResultsIcon );
-        noResultsCell.appendChild( noResultsText );
-        noResults.appendChild( noResultsCell );
-        noResults.hidden = true;
-        tbody.appendChild( noResults );
+        messageRow.id = 'gf-live-search-message';
+        messageRow.className = 'no-items'; // or WordPress hides the cell on narrow screens
+        messageCell.colSpan = table ? getColumnCount( table ) : 1;
+        messageCell.className = 'gf-live-search-empty';
+        retryButton.type = 'button';
+        retryButton.className = 'button gf-live-search-retry';
+        retryButton.textContent = __( 'Retry', 'gf-live-search' );
+        retryButton.addEventListener( 'click', function () {
+            input.focus();
+            loadAllForms( true );
+            filterForms();
+        } );
+        messageCell.appendChild( messageText );
+        messageRow.appendChild( messageCell );
 
         // Visually hidden live region so screen-reader users hear how many forms
-        // remain as they type. The table rows show/hide silently otherwise.
+        // remain as they type.
         var liveRegion = document.createElement( 'span' );
         liveRegion.className = 'screen-reader-text';
         liveRegion.setAttribute( 'role', 'status' );
         liveRegion.setAttribute( 'aria-live', 'polite' );
         form.appendChild( liveRegion );
-
-        /**
-         * Announce the current result count to assistive technology.
-         *
-         * @param {number} count
-         * @param {string} query  current normalised query
-         */
-        function announceResults( count, query ) {
-            if ( ! query ) {
-                liveRegion.textContent = '';
-                return;
-            }
-
-            liveRegion.textContent = count > 0
-                ? sprintf( _n( '%d form', '%d forms', count, 'gf-live-search' ), count )
-                : __( 'No forms match your search.', 'gf-live-search' );
-        }
 
         function setShortcutPopoverState( isOpen ) {
             if ( ! shortcutPopover || ! shortcutBadge ) {
@@ -849,237 +868,354 @@
             setShortcutPopoverState( false );
         } );
 
-        // ── Live filter logic ─────────────────────────────────────────────────
-
-        function syncInputState() {
-            form.classList.toggle( 'gf-live-search-has-value', input.value.trim() !== '' );
-        }
+        // ── Complete list ─────────────────────────────────────────────────────
 
         /**
-         * Start loading the remaining paginated form rows in the background.
+         * Fetch the complete list, once, in a single request. After a failure,
+         * only the Retry button asks again, not every keystroke.
          *
-         * @returns {Promise<Array<HTMLTableRowElement>>}
+         * @param {boolean} [isRetry]
          */
-        function preloadOtherPages() {
-            var pageNumbers = [];
-
-            if ( preloadPromise ) {
-                return preloadPromise;
-            }
-
-            if ( totalPages <= 1 || ! window.fetch || ! window.DOMParser || ! window.URL ) {
-                preloadPromise = Promise.resolve( remoteRows );
-                return preloadPromise;
-            }
-
-            for ( var pageNumber = 1; pageNumber <= totalPages; pageNumber++ ) {
-                if ( pageNumber !== currentPage ) {
-                    pageNumbers.push( pageNumber );
-                }
-            }
-
-            preloadPromise = Promise.all( pageNumbers.map( function ( pageNumber ) {
-                return fetch( getPageUrl( pageNumber ), {
-                    credentials: 'same-origin',
-                } )
-                    .then( function ( response ) {
-                        if ( ! response.ok ) {
-                            throw new Error( 'Failed to load additional forms-list pages.' );
-                        }
-
-                        return response.text();
-                    } )
-                    .then( function ( html ) {
-                        var parser = new DOMParser();
-                        var page = parser.parseFromString( html, 'text/html' );
-                        var pageTbody = page.getElementById( 'the-list' );
-
-                        if ( ! pageTbody ) {
-                            return [];
-                        }
-
-                        return getFormRows( pageTbody ).map( function ( row ) {
-                            var importedRow = document.importNode( row, true );
-
-                            importedRow.hidden = true;
-                            bindSubmenuHover( importedRow );
-
-                            return primeRow( importedRow );
-                        } );
-                    } );
-            } ) )
-                .then( function ( rowGroups ) {
-                    rowGroups.forEach( function ( rows ) {
-                        rows.forEach( function ( row ) {
-                            remoteRows.push( row );
-                            tbody.insertBefore( row, noResults );
-                        } );
-                    } );
-
-                    if ( input.value.trim() !== '' ) {
-                        filterForms();
-                    }
-
-                    return remoteRows;
-                } )
-                .catch( function () {
-                    return remoteRows;
-                } );
-
-            return preloadPromise;
-        }
-
-        /**
-         * Filter table rows based on the current input value.
-         * Uses fuzzy Levenshtein matching, AND logic for multi-word queries,
-         * highlights matched words, and re-orders rows so best hits appear first.
-         */
-        function filterForms() {
-            var query = normalize( input.value.trim() );
-            var allRows = currentRows.concat( remoteRows );
-
-            if ( ! query ) {
-                // Restore original order and visibility.
-                currentRows.forEach( function ( row ) {
-                    restoreRow( row );
-                    row.hidden = false;
-                    tbody.insertBefore( row, noResults );
-                } );
-
-                remoteRows.forEach( function ( row ) {
-                    restoreRow( row );
-                    row.hidden = true;
-                    tbody.insertBefore( row, noResults );
-                } );
-
-                noResults.hidden = true;
-                updateCountBadge( 0, query );
-                announceResults( 0, query );
-                syncInputState();
-                scheduleSubmenuReinit();
-
+        function loadAllForms( isRetry ) {
+            if ( loadState !== 'idle' && ! ( isRetry && loadState === 'error' ) ) {
                 return;
             }
 
-            var queryWords = getWords( query );
-            var scoredRows = [];
+            loadState = 'loading';
 
-            allRows.forEach( function ( row ) {
-                var rowText = row.dataset.gflsSearchText || '';
-                var result = scoreRow( rowText, queryWords );
+            window.fetch( getFullListUrl(), { credentials: 'same-origin' } )
+                .then( function ( response ) {
+                    if ( ! response.ok ) {
+                        throw new Error( 'HTTP ' + response.status );
+                    }
 
-                if ( result.score > 0 ) {
-                    scoredRows.push( {
-                        row: row,
-                        score: result.score,
-                        matchedWords: result.matchedWords,
-                    } );
-                } else {
-                    row.hidden = true;
-                    restoreRow( row );
-                }
-            } );
+                    return response.text();
+                } )
+                .then( function ( html ) {
+                    var page = new DOMParser().parseFromString( html, 'text/html' );
+                    var list = page.getElementById( 'the-list' );
+                    var data = page.getElementById( 'gf-live-search-data' );
 
-            scoredRows.sort( function ( a, b ) {
-                return b.score - a.score;
-            } );
+                    // Missing after a session timeout: the response is the login page.
+                    if ( ! list || ! data ) {
+                        throw new Error( 'Unexpected response' );
+                    }
 
-            scoredRows.forEach( function ( item ) {
-                var highlightKey = getHighlightKey( query, item.matchedWords );
-
-                item.row.hidden = false;
-                tbody.insertBefore( item.row, noResults );
-
-                if ( item.row.dataset.gflsHighlightKey !== highlightKey ) {
-                    highlightRow( item.row, item.matchedWords );
-                    item.row.dataset.gflsHighlightKey = highlightKey;
-                }
-            } );
-
-            noResults.hidden = scoredRows.length > 0;
-            updateCountBadge( scoredRows.length, query );
-            announceResults( scoredRows.length, query );
-            syncInputState();
-            scheduleSubmenuReinit();
+                    mergeEntries( toArray( list.rows ).filter( getRowFormId ), JSON.parse( data.textContent ) );
+                    loadState = 'done';
+                } )
+                .catch( function () {
+                    loadState = 'error';
+                } )
+                .then( filterForms );
         }
 
         /**
-         * Update GF's native "X items" count label while filtering.
-         * GF outputs this in .displaying-num inside .tablenav
+         * Build the complete list in GF's order. Rows already on screen are
+         * kept: GF has bound its own behaviour to them.
          *
-         * @param {number}  count
-         * @param {string}  query  current normalised query
+         * @param {Array<HTMLTableRowElement>} rows
+         * @param {Object} data  search details by form ID
          */
-        function updateCountBadge( count, query ) {
-            var badges = document.querySelectorAll( '.displaying-num' );
+        function mergeEntries( rows, data ) {
+            var known = {};
+            var seen = {};
+            var merged = [];
 
-            if ( ! badges.length ) { return; }
+            pageEntries.forEach( function ( entry ) {
+                known[ entry.id ] = entry;
+            } );
 
-            badges.forEach( function ( badge ) {
-                if ( ! query ) {
-                    if ( badge.dataset.gflsOriginal ) {
-                        badge.textContent = badge.dataset.gflsOriginal;
-                    }
+            rows.forEach( function ( fetchedRow ) {
+                var id = getRowFormId( fetchedRow );
+                var entry = known[ id ];
+                var row;
+
+                if ( seen[ id ] ) {
                     return;
                 }
 
-                if ( ! badge.dataset.gflsOriginal ) {
+                if ( ! entry ) {
+                    row = document.importNode( fetchedRow, true );
+                    bindSubmenuHover( row );
+                    entry = createEntry( row );
+                }
+
+                entry.details = createDetails( data[ id ] );
+                seen[ id ] = true;
+                merged.push( entry );
+            } );
+
+            allEntries = merged.concat( pageEntries.filter( function ( entry ) {
+                return ! seen[ entry.id ];
+            } ) );
+        }
+
+        // ── Live filter ───────────────────────────────────────────────────────
+
+        /**
+         * Make the table show exactly these forms, in this order.
+         *
+         * @param {Array<Object>} entries
+         */
+        function showEntries( entries ) {
+            var focused = document.activeElement;
+            var hadFocus = tbody.contains( focused );
+            var wanted = entries.map( function ( entry ) { return entry.row; } );
+            var keep = new Set( wanted );
+            var changed = entries.length !== visibleEntries.length;
+            var next;
+
+            toArray( tbody.rows ).forEach( function ( row ) {
+                var checkbox;
+
+                if ( keep.has( row ) ) {
+                    return;
+                }
+
+                // A form the user can no longer see must not stay selected.
+                checkbox = row.querySelector( '.gform_list_checkbox' );
+                if ( checkbox ) {
+                    checkbox.checked = false;
+                    changed = true;
+                }
+
+                tbody.removeChild( row );
+            } );
+
+            // Only move what is out of place: moving a row resets its submenu.
+            next = tbody.firstElementChild;
+            wanted.forEach( function ( row ) {
+                if ( row === next ) {
+                    next = next.nextElementSibling;
+                } else {
+                    tbody.insertBefore( row, next );
+                }
+            } );
+
+            if ( changed && table ) {
+                toArray( table.querySelectorAll( 'thead .check-column input, tfoot .check-column input' ) ).forEach( function ( checkbox ) {
+                    checkbox.checked = false;
+                } );
+            }
+
+            visibleEntries = entries;
+
+            if ( hadFocus && document.activeElement !== focused ) {
+                ( tbody.contains( focused ) ? focused : input ).focus( { preventScroll: true } );
+            }
+        }
+
+        /**
+         * Show or remove the message under the results.
+         *
+         * @param {string} text  empty to remove it
+         */
+        function showMessage( text ) {
+            messageText.textContent = text;
+
+            if ( text ) {
+                if ( loadState === 'error' ) {
+                    messageCell.appendChild( retryButton );
+                } else if ( retryButton.parentNode ) {
+                    messageCell.removeChild( retryButton );
+                }
+
+                tbody.appendChild( messageRow );
+            }
+        }
+
+        /**
+         * Apply the current search. Forms are sorted by relevance; equal scores
+         * keep GF's order.
+         */
+        function filterForms() {
+            var query = input.value.trim();
+            var queryWords = getWords( normalize( query ) );
+            var message = '';
+            var results, count;
+
+            listContainer.classList.toggle( 'gf-live-search-has-value', query !== '' );
+            // Page links make no sense next to results taken from every page.
+            listContainer.classList.toggle( 'gf-live-search-all-pages', query !== '' || isServerSearch );
+
+            if ( ! queryWords.length ) {
+                allEntries.forEach( function ( entry ) {
+                    restoreRow( entry.row );
+                } );
+
+                // After a server search, "no filter" means every form.
+                showEntries( isServerSearch ? allEntries : pageEntries );
+
+                if ( isServerSearch && loadState !== 'done' ) {
+                    message = getLoadMessage();
+                }
+
+                showMessage( message );
+                updateCountBadge( isServerSearch ? allEntries.length : null );
+                liveRegion.textContent = '';
+                return;
+            }
+
+            results = allEntries.map( function ( entry ) {
+                var match = scoreEntry( entry, queryWords );
+
+                return match && { entry: entry, score: match.score, context: match.context };
+            } ).filter( Boolean ).sort( function ( a, b ) {
+                return b.score - a.score;
+            } );
+
+            count = results.length;
+
+            showEntries( results.map( function ( result ) { return result.entry; } ) );
+            results.forEach( function ( result ) {
+                decorateRow( result.entry, queryWords, result.context );
+            } );
+
+            message = getLoadMessage() || ( count ? '' : __( 'No forms match your search.', 'gf-live-search' ) );
+            showMessage( message );
+            updateCountBadge( count );
+            liveRegion.textContent = ( count ? formatCount( count ) + ' ' : '' ) + message;
+        }
+
+        function getLoadMessage() {
+            if ( loadState === 'loading' ) {
+                return __( 'Loading all forms…', 'gf-live-search' );
+            }
+
+            return loadState === 'error' ? __( 'The complete list could not be loaded. Some forms may be missing.', 'gf-live-search' ) : '';
+        }
+
+        function formatCount( count ) {
+            return sprintf( _n( '%d form', '%d forms', count, 'gf-live-search' ), count );
+        }
+
+        /**
+         * Update GF's native "X items" label.
+         *
+         * @param {number|null} count  null restores GF's own text
+         */
+        function updateCountBadge( count ) {
+            document.querySelectorAll( '.displaying-num' ).forEach( function ( badge ) {
+                if ( badge.dataset.gflsOriginal === undefined ) {
                     badge.dataset.gflsOriginal = badge.textContent;
                 }
 
-                badge.textContent = sprintf(
-                    _n( '%d form', '%d forms', count, 'gf-live-search' ),
-                    count
-                );
+                badge.textContent = count === null ? badge.dataset.gflsOriginal : formatCount( count );
             } );
         }
 
-        // ── Prevent form submission while live-filtering ───────────────────────
-
-        /**
-         * When the user presses Enter inside the search box and there is
-         * an active live-filter query, we suppress the native GF form
-         * submission so the page does not reload. If the input is empty,
-         * we let the form submit normally (to clear a previous server-side
-         * search).
-         */
-        input.addEventListener( 'keydown', function ( e ) {
-            if ( e.key === 'Enter' && input.value.trim() !== '' ) {
-                e.preventDefault();
-            }
-        } );
-
         // ── Wire up the input ─────────────────────────────────────────────────
 
-        var debouncedFilter = debounce( filterForms, 150 );
-
-        input.addEventListener( 'input', debouncedFilter );
-
-        // Also handle programmatic value changes (e.g. browser autofill)
-        input.addEventListener( 'change', filterForms );
-
-        syncInputState();
-
-        // Preloading every other paginated page costs one full admin-page fetch
-        // per page — wasted server load if the user never searches. Defer it to
-        // the first time the user engages the search box. preloadOtherPages() is
-        // guarded by preloadPromise, so triggering it more than once is harmless.
-        input.addEventListener( 'focus', preloadOtherPages, { once: true } );
-
-        // Instantly filter when the page loads with a pre-filled value
-        // (e.g. the user refreshed with ?s=foo in the URL). The user is already
-        // searching in that case, so preload the remaining pages right away.
-        if ( input.value.trim() !== '' ) {
-            preloadOtherPages();
+        // Filter now, for a search the user just typed.
+        function applySearch() {
+            loadAllForms();
+            saveQuery( input.value.trim() );
             filterForms();
         }
 
-        // ── Keyboard shortcuts: "/" always focuses search, Ctrl/Cmd+F is user-selectable ──
+        input.addEventListener( 'input', debounce( applySearch, 150 ) );
+
+        // The complete list costs one admin request: fetch it only once the user
+        // engages the search box.
+        input.addEventListener( 'focus', function () {
+            loadAllForms();
+        }, { once: true } );
+
+        // Coming back to a search kept in the address, or landing on ?s=foo.
+        if ( getSavedQuery() ) {
+            input.value = getSavedQuery();
+        }
+
+        if ( input.value.trim() !== '' ) {
+            loadAllForms();
+            filterForms();
+        }
 
         function focusSearchInput() {
             input.focus();
             input.select();
         }
+
+        function clearSearch() {
+            input.value = '';
+            applySearch();
+            input.focus();
+        }
+
+        // ── Keyboard navigation: ↓ ↑ through the results, Enter opens, Esc clears ──
+
+        function focusResult( index ) {
+            var links = visibleEntries.map( function ( entry ) { return entry.link; } ).filter( Boolean );
+
+            if ( index < 0 ) {
+                input.focus();
+            } else if ( links.length ) {
+                links[ Math.min( index, links.length - 1 ) ].focus();
+            }
+        }
+
+        input.addEventListener( 'keydown', function ( e ) {
+            // Esc first closes the shortcut popover (handled on document).
+            if ( e.key === 'Escape' && shortcutPopover && ! shortcutPopover.hidden ) {
+                return;
+            }
+
+            if ( e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey ) {
+                return;
+            }
+
+            if ( e.key === 'ArrowDown' ) {
+                e.preventDefault();
+                applySearch(); // do not wait for the debounce
+                focusResult( 0 );
+            } else if ( e.key === 'Enter' && input.value.trim() !== '' ) {
+                e.preventDefault(); // never reload the page
+                applySearch();
+
+                if ( loadState === 'done' && visibleEntries.length === 1 && visibleEntries[ 0 ].link ) {
+                    visibleEntries[ 0 ].link.click();
+                } else {
+                    focusResult( 0 );
+                }
+            } else if ( e.key === 'Escape' && input.value !== '' ) {
+                e.preventDefault();
+                clearSearch();
+            }
+        } );
+
+        tbody.addEventListener( 'keydown', function ( e ) {
+            var index = -1;
+
+            visibleEntries.filter( function ( entry ) { return entry.link; } ).forEach( function ( entry, i ) {
+                if ( entry.link === e.target ) {
+                    index = i;
+                }
+            } );
+
+            if ( index === -1 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey ) {
+                return;
+            }
+
+            if ( e.key === 'ArrowDown' || e.key === 'ArrowUp' ) {
+                e.preventDefault();
+                focusResult( index + ( e.key === 'ArrowDown' ? 1 : -1 ) );
+            } else if ( e.key === 'Escape' && input.value !== '' ) {
+                e.preventDefault();
+                clearSearch();
+            }
+        } );
+
+        // Capture phase: runs before GF measures the submenu to position it.
+        tbody.addEventListener( 'mouseover', function ( e ) {
+            var item = e.target.closest( '.gf_form_action_has_submenu' );
+
+            if ( item && ! item.contains( e.relatedTarget ) ) {
+                repairSubmenu( item );
+            }
+        }, true );
+
+        // ── Keyboard shortcuts: "/" always focuses search, Ctrl/Cmd+F is user-selectable ──
 
         document.addEventListener( 'keydown', function ( e ) {
             if ( e.key === 'Escape' && shortcutPopover && ! shortcutPopover.hidden ) {
@@ -1103,7 +1239,7 @@
             if ( inEditable || inShortcutUi ) { return; }
 
             // "/" key (common in list-heavy UIs like GitHub, Linear)
-            if ( e.key === '/' ) {
+            if ( e.key === '/' && ! e.ctrlKey && ! e.metaKey && ! e.altKey ) {
                 e.preventDefault();
                 focusSearchInput();
                 return;

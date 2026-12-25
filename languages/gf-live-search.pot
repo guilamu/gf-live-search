@@ -1,8 +1,9 @@
+#
 msgid ""
 msgstr ""
-"Project-Id-Version: GF Live Search 1.1.0\n"
+"Project-Id-Version: GF Live Search 1.2.0\n"
 "Report-Msgid-Bugs-To: https://github.com/guilamu/gf-live-search/issues\n"
-"POT-Creation-Date: 2026-07-11 00:00+0000\n"
+"POT-Creation-Date: 2026-12-25 11:00+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -12,49 +13,69 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 "X-Domain: gf-live-search\n"
 
-#: assets/gf-live-search.js:316
+#: gf-live-search.php:330 assets/gf-live-search.js:1075
 msgid "No forms match your search."
 msgstr ""
 
-#: assets/gf-live-search.js:369
+#: gf-live-search.php:336 assets/gf-live-search.js:794
 msgid "Choose what Ctrl/Cmd+F does"
 msgstr ""
 
-#: assets/gf-live-search.js:381
+#: gf-live-search.php:337 assets/gf-live-search.js:806
 msgid "Ctrl/Cmd+F"
 msgstr ""
 
-#: assets/gf-live-search.js:387
+#: gf-live-search.php:338 assets/gf-live-search.js:812
 msgid "Use browser find"
 msgstr ""
 
-#: assets/gf-live-search.js:393
+#: gf-live-search.php:339 assets/gf-live-search.js:818
 msgid "Focus this search"
 msgstr ""
 
-#: assets/gf-live-search.js:548
+#: gf-live-search.php:343 assets/gf-live-search.js:1090
 #, javascript-format
 msgid "%d form"
 msgid_plural "%d forms"
 msgstr[0] ""
 msgstr[1] ""
 
-#: gf-live-search.php:166
+#: gf-live-search.php:382
 msgid "More information about GF Live Search"
 msgstr ""
 
-#: gf-live-search.php:168
+#: gf-live-search.php:384
 msgid "View details"
 msgstr ""
 
-#: gf-live-search.php:175
+#: gf-live-search.php:391
 msgid "🐛 Report a Bug"
 msgstr ""
 
-#: gf-live-search.php:181
+#: gf-live-search.php:397
 msgid "🐛 Report a Bug (install Bug Reporter)"
 msgstr ""
 
 #: includes/class-github-updater.php:504
 msgid "Unable to rename the update folder. Please retry or update manually."
+msgstr ""
+
+#: gf-live-search.php:331 assets/gf-live-search.js:1083
+msgid "Loading all forms…"
+msgstr ""
+
+#: gf-live-search.php:332 assets/gf-live-search.js:1086
+msgid "The complete list could not be loaded. Some forms may be missing."
+msgstr ""
+
+#: gf-live-search.php:333 assets/gf-live-search.js:732
+msgid "Retry"
+msgstr ""
+
+#: gf-live-search.php:334 assets/gf-live-search.js:341
+msgid "Field:"
+msgstr ""
+
+#: gf-live-search.php:335 assets/gf-live-search.js:342
+msgid "Notification to:"
 msgstr ""
