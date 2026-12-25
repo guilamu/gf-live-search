@@ -84,6 +84,10 @@ Yes. Place a compiled `.po`/`.mo` pair and the corresponding JSON file for scrip
 
 ## Changelog
 
+### 1.2.1 - 2026-12-25
+- Fix the list not coming back when clearing a search opened from Gravity Forms' own search, if the complete list could not be loaded
+- Fix forms staying hidden after clearing a search combined with GF Tag Navigator's tag filter; the search now follows the selected tag on every page
+
 ### 1.2.0 - 2026-12-25
 - **Bulk actions can no longer reach forms you cannot see:** forms that leave the search results are deselected and taken out of the table
 - Search inside forms: field labels and notification recipients

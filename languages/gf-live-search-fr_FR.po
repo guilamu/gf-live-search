@@ -1,7 +1,7 @@
 #
 msgid ""
 msgstr ""
-"Project-Id-Version: GF Live Search 1.2.0\n"
+"Project-Id-Version: GF Live Search 1.2.1\n"
 "Report-Msgid-Bugs-To: https://github.com/guilamu/gf-live-search/issues\n"
 "POT-Creation-Date: 2026-12-25 11:00+0000\n"
 "PO-Revision-Date: 2026-12-25 12:00+0100\n"
@@ -15,27 +15,27 @@ msgstr ""
 "X-Domain: gf-live-search\n"
 "X-Generator: Poedit 3.8\n"
 
-#: gf-live-search.php:330 assets/gf-live-search.js:1075
+#: gf-live-search.php:330 assets/gf-live-search.js:1115
 msgid "No forms match your search."
 msgstr "Aucun formulaire ne correspond à votre recherche."
 
-#: gf-live-search.php:336 assets/gf-live-search.js:794
+#: gf-live-search.php:336 assets/gf-live-search.js:792
 msgid "Choose what Ctrl/Cmd+F does"
 msgstr "Choisir l'action de Ctrl/Cmd+F"
 
-#: gf-live-search.php:337 assets/gf-live-search.js:806
+#: gf-live-search.php:337 assets/gf-live-search.js:804
 msgid "Ctrl/Cmd+F"
 msgstr "Ctrl/Cmd+F"
 
-#: gf-live-search.php:338 assets/gf-live-search.js:812
+#: gf-live-search.php:338 assets/gf-live-search.js:810
 msgid "Use browser find"
 msgstr "Utiliser la recherche du navigateur"
 
-#: gf-live-search.php:339 assets/gf-live-search.js:818
+#: gf-live-search.php:339 assets/gf-live-search.js:816
 msgid "Focus this search"
 msgstr "Activer cette recherche"
 
-#: gf-live-search.php:343 assets/gf-live-search.js:1090
+#: gf-live-search.php:343 assets/gf-live-search.js:1130
 #, javascript-format
 msgid "%d form"
 msgid_plural "%d forms"
@@ -64,17 +64,17 @@ msgstr ""
 "Impossible de renommer le dossier de mise à jour. Veuillez réessayer ou "
 "mettre à jour manuellement."
 
-#: gf-live-search.php:331 assets/gf-live-search.js:1083
+#: gf-live-search.php:331 assets/gf-live-search.js:1123
 msgid "Loading all forms…"
 msgstr "Chargement de tous les formulaires…"
 
-#: gf-live-search.php:332 assets/gf-live-search.js:1086
+#: gf-live-search.php:332 assets/gf-live-search.js:1126
 msgid "The complete list could not be loaded. Some forms may be missing."
 msgstr ""
 "La liste complète n'a pas pu être chargée. Il manque peut-être des "
 "formulaires."
 
-#: gf-live-search.php:333 assets/gf-live-search.js:732
+#: gf-live-search.php:333 assets/gf-live-search.js:730
 msgid "Retry"
 msgstr "Réessayer"
 

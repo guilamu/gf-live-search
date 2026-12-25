@@ -557,7 +557,7 @@
     }
 
     /**
-     * Build the URL that returns the complete list for the current view.
+     * Build the URL of the current view, without search or page number.
      *
      * Only view parameters are copied. The current URL may also hold a
      * one-time action and its nonce (`action=duplicate`), which GF would run
@@ -565,7 +565,7 @@
      *
      * @returns {string}
      */
-    function getFullListUrl() {
+    function getListUrl() {
         var current = new URL( window.location.href );
         var url = new URL( current.pathname, current.origin );
 
@@ -574,8 +574,6 @@
                 url.searchParams.set( key, current.searchParams.get( key ) );
             }
         } );
-
-        url.searchParams.set( 'gfls_all', '1' );
 
         return url.toString();
     }
@@ -883,7 +881,7 @@
 
             loadState = 'loading';
 
-            window.fetch( getFullListUrl(), { credentials: 'same-origin' } )
+            window.fetch( getListUrl() + '&gfls_all=1', { credentials: 'same-origin' } )
                 .then( function ( response ) {
                     if ( ! response.ok ) {
                         throw new Error( 'HTTP ' + response.status );
@@ -1026,6 +1024,41 @@
         }
 
         /**
+         * Tag selected in GF Tag Navigator's filter bar, if that plugin is there.
+         *
+         * It hides rows itself, but only those in the table at that moment.
+         * Rows we take out or bring back must follow the tag too.
+         *
+         * @returns {string}
+         */
+        function getActiveTag() {
+            var pill = document.querySelector( '#gftn-filter-bar .gftn-pill--active' );
+
+            return ( pill && pill.getAttribute( 'data-slug' ) ) || '';
+        }
+
+        /**
+         * Keep the forms carrying a tag, and undo any hiding done by the bar.
+         *
+         * @param {Array<Object>} entries
+         * @param {string}        tag  empty for no tag filter
+         * @returns {Array<Object>}
+         */
+        function filterByTag( entries, tag ) {
+            return entries.filter( function ( entry ) {
+                var pills = entry.row.querySelector( '.gftn-pills-wrapper' );
+
+                if ( ! pills ) {
+                    return true;
+                }
+
+                entry.row.style.display = '';
+
+                return ! tag || ( pills.getAttribute( 'data-tags' ) || '' ).split( ',' ).indexOf( tag ) !== -1;
+            } );
+        }
+
+        /**
          * Apply the current search. Forms are sorted by relevance; equal scores
          * keep GF's order.
          */
@@ -1033,6 +1066,7 @@
             var query = input.value.trim();
             var queryWords = getWords( normalize( query ) );
             var message = '';
+            var tag = getActiveTag();
             var results, count;
 
             listContainer.classList.toggle( 'gf-live-search-has-value', query !== '' );
@@ -1044,20 +1078,26 @@
                     restoreRow( entry.row );
                 } );
 
+                if ( isServerSearch && loadState === 'error' ) {
+                    // Only GF's results are here: open the list itself.
+                    window.location.replace( getListUrl() );
+                    return;
+                }
+
                 // After a server search, "no filter" means every form.
-                showEntries( isServerSearch ? allEntries : pageEntries );
+                showEntries( filterByTag( isServerSearch ? allEntries : pageEntries, tag ) );
 
                 if ( isServerSearch && loadState !== 'done' ) {
                     message = getLoadMessage();
                 }
 
                 showMessage( message );
-                updateCountBadge( isServerSearch ? allEntries.length : null );
+                updateCountBadge( isServerSearch ? visibleEntries.length : null );
                 liveRegion.textContent = '';
                 return;
             }
 
-            results = allEntries.map( function ( entry ) {
+            results = filterByTag( allEntries, tag ).map( function ( entry ) {
                 var match = scoreEntry( entry, queryWords );
 
                 return match && { entry: entry, score: match.score, context: match.context };
@@ -1203,6 +1243,13 @@
             } else if ( e.key === 'Escape' && input.value !== '' ) {
                 e.preventDefault();
                 clearSearch();
+            }
+        } );
+
+        // A tag was picked in GF Tag Navigator: its own handler has already run.
+        document.addEventListener( 'click', function ( e ) {
+            if ( e.target.closest( '#gftn-filter-bar .gftn-pill' ) ) {
+                filterForms();
             }
         } );
 

@@ -1,7 +1,7 @@
 #
 msgid ""
 msgstr ""
-"Project-Id-Version: GF Live Search 1.2.0\n"
+"Project-Id-Version: GF Live Search 1.2.1\n"
 "Report-Msgid-Bugs-To: https://github.com/guilamu/gf-live-search/issues\n"
 "POT-Creation-Date: 2026-12-25 11:00+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
@@ -13,27 +13,27 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 "X-Domain: gf-live-search\n"
 
-#: gf-live-search.php:330 assets/gf-live-search.js:1075
+#: gf-live-search.php:330 assets/gf-live-search.js:1115
 msgid "No forms match your search."
 msgstr ""
 
-#: gf-live-search.php:336 assets/gf-live-search.js:794
+#: gf-live-search.php:336 assets/gf-live-search.js:792
 msgid "Choose what Ctrl/Cmd+F does"
 msgstr ""
 
-#: gf-live-search.php:337 assets/gf-live-search.js:806
+#: gf-live-search.php:337 assets/gf-live-search.js:804
 msgid "Ctrl/Cmd+F"
 msgstr ""
 
-#: gf-live-search.php:338 assets/gf-live-search.js:812
+#: gf-live-search.php:338 assets/gf-live-search.js:810
 msgid "Use browser find"
 msgstr ""
 
-#: gf-live-search.php:339 assets/gf-live-search.js:818
+#: gf-live-search.php:339 assets/gf-live-search.js:816
 msgid "Focus this search"
 msgstr ""
 
-#: gf-live-search.php:343 assets/gf-live-search.js:1090
+#: gf-live-search.php:343 assets/gf-live-search.js:1130
 #, javascript-format
 msgid "%d form"
 msgid_plural "%d forms"
@@ -60,15 +60,15 @@ msgstr ""
 msgid "Unable to rename the update folder. Please retry or update manually."
 msgstr ""
 
-#: gf-live-search.php:331 assets/gf-live-search.js:1083
+#: gf-live-search.php:331 assets/gf-live-search.js:1123
 msgid "Loading all forms…"
 msgstr ""
 
-#: gf-live-search.php:332 assets/gf-live-search.js:1086
+#: gf-live-search.php:332 assets/gf-live-search.js:1126
 msgid "The complete list could not be loaded. Some forms may be missing."
 msgstr ""
 
-#: gf-live-search.php:333 assets/gf-live-search.js:732
+#: gf-live-search.php:333 assets/gf-live-search.js:730
 msgid "Retry"
 msgstr ""
 
